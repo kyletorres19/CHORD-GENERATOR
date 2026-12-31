@@ -32,6 +32,9 @@ static int parseChord(juce::String t) {
     return -1;
 }
 
+// moods that always use 7th chords
+static bool jazzy(int mood) { static const bool j[] = {0,0,1,1,1,0,0,1,0,0,1,0,0,0,1,0,0,0,1,0,0,0,0,0,0,0,0,0,0}; return mood >= 0 && mood < 29 && j[mood]; }
+
 class Processor : public juce::AudioProcessor {
 public:
     std::atomic<int> key {0}, minor {0}, mood {0}, sevenths {0}, pattern {0}, len[3], custom[24], beats[24], degree[24], type[24], inv[24], cur {0}, song {0}, drums {1}, bassSound {5}, melSound {0};
@@ -91,7 +94,7 @@ public:
         static const int next[7][7] = {
             {1,3,2,6,6,5,1}, {1,0,1,1,8,1,2}, {1,2,0,5,1,6,0}, {5,2,1,0,7,2,1},
             {8,1,1,3,0,5,0}, {2,5,2,7,4,0,0}, {8,1,4,1,1,2,0}};
-        static const int bias[3][7] = {{3,1,1,3,3,3,0}, {2,1,3,2,1,4,0}, {2,4,3,1,3,2,1}};
+        static const int bias[29][7] = {{3,1,1,3,3,3,0},{2,1,3,2,1,4,0},{2,4,3,1,3,2,1},{2,4,3,1,3,2,1},{2,4,3,1,3,2,1},{4,1,1,4,4,2,0},{2,1,1,3,3,4,0},{2,3,4,3,2,3,1},{3,1,2,1,2,4,0},{2,2,1,3,2,4,0},{3,4,2,1,4,2,1},{3,1,2,3,2,5,0},{3,3,1,3,2,2,0},{2,1,2,3,3,4,0},{2,4,3,1,3,2,1},{3,2,2,4,3,2,0},{3,3,2,3,3,3,0},{2,1,3,2,1,4,0},{3,3,3,4,3,3,1},{5,1,1,4,4,1,0},{4,1,1,4,4,2,0},{4,2,1,3,3,2,0},{3,1,2,2,2,4,1},{4,1,1,4,5,2,0},{2,3,3,4,3,3,0},{2,3,2,3,3,3,0},{3,1,1,2,3,4,0},{3,2,2,3,3,3,0},{4,2,2,4,3,2,0}};
         auto& rng = juce::Random::getSystemRandom();
         int prev = 0;
         for (int i = 0; i < len[cur]; ++i) {
@@ -121,7 +124,7 @@ public:
         c.n[c.size++] = ty == 2 ? tone(0) + 2 : ty == 3 ? tone(0) + 5 : tone(2);
         c.n[c.size++] = tone(4);
         if (ty == 4) c.n[c.size++] = tone(0) + 14;
-        else if (ty == 1 || (ty == 0 && (sevenths || mood == 2))) c.n[c.size++] = tone(6);
+        else if (ty == 1 || (ty == 0 && (sevenths || jazzy(mood)))) c.n[c.size++] = tone(6);
         if (const int u = custom[i]; u >= 0) {
             const auto& qu = qualities[u % 32];
             c.root = (u % 384) / 32;
@@ -150,7 +153,7 @@ public:
             if (c.n[0] % 12 != c.root) s << "/" << noteNames[c.n[0] % 12];
             return s;
         }
-        const bool sev = ty == 1 || (ty == 0 && (sevenths || mood == 2));
+        const bool sev = ty == 1 || (ty == 0 && (sevenths || jazzy(mood)));
         if (ty == 2) s << "sus2";
         else if (ty == 3) s << "sus4";
         else if (gap(4) == 6) s << (sev ? "m7b5" : "dim");
@@ -185,11 +188,7 @@ public:
         }
         if (part == 3) {
             // main: Pop, Lo-fi, R&B, Rock, EDM, Trap, House, Bossa
-            static const char* mains[8][2] = {
-                {"x.......x.x.....", "....x.......x..."}, {"x......x..x.....", "....x.......x..."},
-                {"x.....x...x.....", "....x.......x..x"}, {"x.......x.x.....", "....x.......x..."},
-                {"x...x...x...x...", "....x.......x..."}, {"x......x.x....x.", "........x......."},
-                {"x...x...x...x...", "....x.......x..."}, {"x..xx..xx..xx..x", "x..x..x...x..x.."}};
+            static const char* mains[28][2] = {{"x.......x.x.....","....x.......x..."},{"x......x..x.....","....x.......x..."},{"x.....x...x.....","....x.......x..x"},{"x.......x.x.....","....x.......x..."},{"x...x...x...x...","....x.......x..."},{"x......x.x....x.","........x......."},{"x...x...x...x...","....x.......x..."},{"x..xx..xx..xx..x","x..x..x...x..x.."},{"x......x..x.....","....x..x.x..x..."},{"x.......x.....x.","........x......."},{"x..x..x...x.....","....x..x.x..x..."},{"x.......x.......","....x.......x..."},{"x.........x..x..","....x.......x..."},{"x.......x.......","............x..."},{"x......xx.......","....x.......x..x"},{"x.........x.....","........x......."},{"x.........x.....","....x.....x....."},{"x.....x.x.......","....x.......x.x."},{"x.....x.x.....x.","....x.......x..."},{"x.......x.......","....x.......x.x."},{"........x.......","........x......."},{"xx..xx..xx..xx..","....x.......x..."},{"x.x.....x.x.....","....x.......x..."},{"x..x....x.x..x..","....x.......x..."},{"x...x...x...x...","....x.......x.x."},{"x...x...x...x...","...x..x....x..x."},{"x.....x...x.....","...x..x...x.x..."},{"x.......x.......","....x.......x..."}};
             // hats: eighths, quarters, offbeat, sixteenths, shuffle, rolls
             static const char* hats[6] = {"x.x.x.x.x.x.x.x.", "x...x...x...x...", "..x...x...x...x.",
                 "xxxxxxxxxxxxxxxx", "x..xx..xx..xx..x", "x.x.x.x.x.xxx.xx"};
@@ -833,15 +832,18 @@ struct Strip : juce::Component {
     Processor& p;
     int part = 0, slot = 0, chosen = 0;
     bool hats = false;
+    int cols = 0;   // 0 = everything on one row
+    int perRow() const { return cols > 0 ? cols : juce::jmax(1, names.size()); }
+    int rowCount() const { return juce::jmax(1, (names.size() + perRow() - 1) / perRow()); }
     juce::StringArray names;
     std::function<void(int)> pick;
     Strip(Processor& pr) : p(pr) {}
     int first() const { return part == 0 ? 0 : 1; }
     void paint(juce::Graphics& g) override {
-        const float w = getWidth() / (float) juce::jmax(1, names.size());
+        const float w = getWidth() / (float) perRow(), h = getHeight() / (float) rowCount();
         for (int n = 0; n < names.size(); ++n) {
             const int value = n + first();
-            juce::Rectangle<float> cell(n * w + 2, 0, w - 4, (float) getHeight());
+            juce::Rectangle<float> cell((n % perRow()) * w + 2, (n / perRow()) * h, w - 4, h - (rowCount() > 1 ? 4 : 0));
             g.setColour(value == chosen ? teal.withAlpha(0.35f) : card);
             g.fillRoundedRectangle(cell, 8.0f);
             g.setColour(juce::Colours::white);
@@ -860,13 +862,16 @@ struct Strip : juce::Component {
         }
     }
     // Tap picks a pattern. Drag drops it into the DAW as MIDI.
-    int cellAt(int x) const { return x * names.size() / juce::jmax(1, getWidth()); }
+    int cellAt(juce::Point<int> at) const {
+        if (! getLocalBounds().contains(at)) return -1;
+        return at.y * rowCount() / getHeight() * perRow() + at.x * perRow() / getWidth();
+    }
     void mouseUp(const juce::MouseEvent& e) override {
-        const int n = cellAt(e.getMouseDownX());
+        const int n = cellAt(e.getMouseDownPosition());
         if (! e.mouseWasDraggedSinceMouseDown() && pick && n >= 0 && n < names.size()) pick(n + first());
     }
     void mouseDrag(const juce::MouseEvent& e) override {
-        const int n = cellAt(e.getMouseDownX());
+        const int n = cellAt(e.getMouseDownPosition());
         auto* drag = juce::DragAndDropContainer::findParentDragContainerFor(this);
         if (! e.mouseWasDraggedSinceMouseDown() || n < 0 || n >= names.size() || drag == nullptr || drag->isDragAndDropActive()) return;
         const auto file = hats ? p.writeMidi(3, -1, n + first()) : p.writeMidi(part, n + first());
@@ -879,7 +884,7 @@ public:
     Editor(Processor& proc) : AudioProcessorEditor(proc), p(proc) {
         for (auto* n : noteNames) keyBox.addItem(n, keyBox.getNumItems() + 1);
         scaleBox.addItemList({"Major", "Minor"}, 1);
-        moodBox.addItemList({"Pop", "Emotional", "Jazz"}, 1);
+        moodBox.addItemList({"Pop", "Emotional", "Jazz", "Lo-fi", "R&B", "Rock", "EDM", "Neo-soul", "Trap", "House", "Bossa", "Cinematic", "Retro funk", "80s synth-pop", "Silky R&B", "Acoustic love", "OPM retro ballad", "Heartfelt acoustic", "Gospel", "Blues", "Country", "Reggae", "Metal", "Punk", "K-pop", "Disco", "Reggaeton", "Afrobeats", "Folk"}, 1);
         lenBox.addItemList({"Full bar", "1 beat", "2 beats", "3 beats", "4 beats", "5 beats", "6 beats", "7 beats", "8 beats"}, 1);
         keyBox.setSelectedId(p.key + 1);
         scaleBox.setSelectedId(p.minor + 1);
@@ -917,7 +922,7 @@ public:
         soundBox.addItemList({"Sine", "E-Piano", "Pad", "Pluck", "Guitar", "Synth bass", "Piano", "Bell", "Synthwave", "Reese"}, 1);
         bassSoundBox.addItemList({"Bass: sine", "Bass: e-piano", "Bass: pad", "Bass: pluck", "Bass: guitar", "Bass: synth", "Bass: Piano", "Bass: Bell", "Bass: Synthwave", "Bass: Reese"}, 1);
         melSoundBox.addItemList({"Lead: sine", "Lead: e-piano", "Lead: pad", "Lead: pluck", "Lead: guitar", "Lead: synth", "Lead: Piano", "Lead: Bell", "Lead: Synthwave", "Lead: Reese"}, 1);
-        drumBox.addItemList({"Drums off", "Pop beat", "Lo-fi beat", "R&B beat", "Rock beat", "EDM beat", "Trap beat", "House beat", "Bossa beat"}, 1);
+        drumBox.addItemList({"Drums off", "Pop beat", "Lo-fi beat", "R&B beat", "Rock beat", "EDM beat", "Trap beat", "House beat", "Bossa beat", "Neo-soul beat", "Cinematic beat", "Retro funk beat", "80s synth-pop beat", "Silky R&B beat", "Acoustic love beat", "OPM retro ballad beat", "Heartfelt acoustic beat", "Jazz beat", "Gospel beat", "Blues beat", "Country beat", "Reggae beat", "Metal beat", "Punk beat", "K-pop beat", "Disco beat", "Reggaeton beat", "Afrobeats beat", "Folk beat"}, 1);
         bassBox.addItemList({"Bass off", "Bass: whole", "Bass: root-5th", "Bass: eighths"}, 1);
         melBox.addItemList({"Melody off", "Melody: simple", "Melody: flowing", "Melody: sparse"}, 1);
         soundBox.onChange = [this] { p.sound = soundBox.getSelectedId() - 1; };
@@ -984,15 +989,12 @@ public:
         melSoundBox.onChange = [this] { p.melSound = melSoundBox.getSelectedId() - 1; };
         drumBox.onChange = [this] { p.drums = drumBox.getSelectedId() - 1; };
         styleBox.setTextWhenNothingSelected("Style");
-        styleBox.addItemList({"Pop", "Lo-fi", "R&B", "Rock", "EDM", "Neo-soul", "Trap", "House", "Bossa", "Cinematic",
-            "Retro funk", "80s synth-pop", "Silky R&B", "Acoustic love", "OPM retro ballad", "Heartfelt acoustic"}, 1);
+        styleBox.addItemList({"Pop", "Lo-fi", "R&B", "Rock", "EDM", "Neo-soul", "Trap", "House", "Bossa", "Cinematic", "Retro funk", "80s synth-pop", "Silky R&B", "Acoustic love", "OPM retro ballad", "Heartfelt acoustic", "Jazz", "Gospel", "Blues", "Country", "Reggae", "Metal", "Punk", "K-pop", "Disco", "Reggaeton", "Afrobeats", "Folk"}, 1);
         styleBox.onChange = [this] {
             const int i = styleBox.getSelectedId() - 1;
             if (i < 0) return;
             // mood, 7ths, rhythm, bass, chord sound, bass sound, beat, hats
-            static const int st[16][8] = {{0,0,4,1,6,0,1,1}, {2,1,0,1,1,0,2,5}, {2,1,3,2,2,5,3,1}, {0,0,1,3,4,4,4,1}, {1,0,3,3,8,5,5,3},
-                {2,1,6,4,1,4,3,5}, {1,0,2,1,7,9,6,6}, {0,1,3,5,8,5,7,3}, {2,1,5,2,4,0,8,4}, {1,0,0,1,2,0,0,2},
-                {0,1,3,4,4,4,7,4}, {0,0,3,3,8,5,4,1}, {2,1,0,1,1,0,3,5}, {1,0,1,1,4,0,1,2}, {1,0,4,2,6,4,1,1}, {1,0,5,1,4,4,1,2}};
+            static const int st[28][8] = {{0,0,4,1,6,0,1,1},{3,1,0,1,1,0,2,5},{4,1,3,2,2,5,3,1},{5,0,1,3,4,4,4,1},{6,0,3,3,8,5,5,3},{7,1,6,4,1,4,9,5},{8,0,2,1,7,9,6,6},{9,1,3,5,8,5,7,3},{10,1,5,2,4,0,8,4},{11,0,0,1,2,0,10,2},{12,1,3,4,4,4,11,4},{13,0,3,3,8,5,12,1},{14,1,0,1,1,0,13,5},{15,0,1,1,4,0,14,2},{16,0,4,2,6,4,15,1},{17,0,5,1,4,4,16,2},{2,1,0,3,6,0,17,5},{18,1,4,2,1,0,18,5},{19,1,4,3,4,0,19,5},{20,0,1,2,4,4,20,1},{21,0,4,4,3,5,21,3},{22,0,3,3,8,5,22,4},{23,0,3,3,4,4,23,1},{24,1,3,4,8,5,24,4},{25,1,3,5,8,5,25,3},{26,0,3,4,3,5,26,1},{27,0,2,4,3,0,27,4},{28,0,5,2,4,0,28,1}};
             p.checkpoint();
             p.mood = st[i][0]; p.sevenths = st[i][1]; p.pattern = st[i][2]; p.bassPat = st[i][3];
             p.sound = st[i][4]; p.bassSound = st[i][5]; p.drums = st[i][6]; p.hat = st[i][7];
@@ -1175,7 +1177,7 @@ public:
         show(removeB, {338, 322, 70, 36}); show(addB, {412, 322, 70, 36});
         DragPad* tiles[] = {&chordDrag, &bassDrag, &melDrag, &drumDrag};
         for (int i = 0; i < 4; ++i) show(*tiles[i], {8 + i * 121, 376, 117, 84});
-        show(generate, {8, 468, 236, 44}); show(styleBox, {252, 468, 236, 44});
+        show(generate, {8, 468, 156, 44}); show(moodBox, {168, 468, 156, 44}); show(styleBox, {328, 468, 160, 44});
         show(back, {120, 648, 100, 56}); show(play, {230, 640, 140, 68});
 
         juce::ComboBox* sounds[] = {&soundBox, &bassSoundBox, &melSoundBox, &drumBox};
@@ -1190,7 +1192,8 @@ public:
             show(*sounds[panel], head.reduced(4, 0));
         }
         area.removeFromTop(6);
-        show(strip, area.removeFromTop(64));
+        strip.cols = panel == 3 ? 7 : 0;
+        show(strip, area.removeFromTop(panel == 3 ? 4 * 48 : 64));
         area.removeFromTop(6);
         if (panel == 3) { show(hats, area.removeFromTop(52)); area.removeFromTop(6); }
         show(xy, area.removeFromTop(140));
@@ -1203,7 +1206,7 @@ public:
 
         const juce::StringArray lists[] = {{"Held", "Strum", "Arpeggio", "Eighths", "Quarters", "Broken", "Expressive"},
             {"Whole", "Root-5th", "Eighths", "Syncopated", "Octaves"}, {"Simple", "Flowing", "Sparse"},
-            {"Pop", "Lo-fi", "R&B", "Rock", "EDM", "Trap", "House", "Bossa"}};
+            {"Pop", "Lo-fi", "R&B", "Rock", "EDM", "Trap", "House", "Bossa", "Neo-soul", "Cinematic", "Retro funk", "80s synth-pop", "Silky R&B", "Acoustic love", "OPM retro ballad", "Heartfelt acoustic", "Jazz", "Gospel", "Blues", "Country", "Reggae", "Metal", "Punk", "K-pop", "Disco", "Reggaeton", "Afrobeats", "Folk"}};
         strip.part = panel; strip.names = lists[panel];
         strip.chosen = panel == 0 ? p.pattern.load() : panel == 1 ? p.bassPat.load() : panel == 2 ? p.melPat.load() : p.drums.load();
         hats.chosen = p.hat;

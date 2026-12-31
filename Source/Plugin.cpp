@@ -1235,7 +1235,7 @@ public:
                 &patBox, &bassBox, &melBox, &drumBox, &hatBox, &view, &rollB, &gridB, &notes.close, &vols[0], &vols[1], &vols[2], &vols[3]})
             c->setVisible(false);
         show(tempoB, {146, 12, 230, 32}); tempo.setBounds(68, 56, 360, 320);
-        show(keyBox, {16, 272, 160, 32}); show(scaleBox, {184, 272, 160, 32}); show(undoB, {380, 12, 48, 32}); show(exportB, {432, 12, 56, 32});
+        show(keyBox, {16, 220, 160, 32}); show(scaleBox, {184, 220, 160, 32}); show(undoB, {380, 12, 48, 32}); show(exportB, {432, 12, 56, 32});
         for (int i = 0; i < 3; ++i) show(tabs[i], {8 + i * 160, 56, 156, 36});
         const int h = p.len[p.cur] > 4 ? 100 : 204;
         for (int i = 0; i < 8; ++i) {
@@ -1307,6 +1307,7 @@ public:
     void popCards() { for (int i = 0; i < 8; ++i) pads[i].pop = 1.0f + i * 0.15f; }
     void slideIn() {}
 private:
+    Processor& p;   // must stay first: members below (tempo) are built from it
     void listFavorites() {
         favFiles = favoritesFolder().findChildFiles(juce::File::findFiles, false, "*.chordgen");
         favBox.clear(juce::dontSendNotification);
@@ -1410,7 +1411,6 @@ private:
     juce::ComboBox patBox, degBox, typeBox, invBox;
     juce::ToggleButton lock {"Lock"};
     juce::TextButton left {"<"}, right {">"};
-    Processor& p;
     juce::ComboBox keyBox, scaleBox, moodBox, lenBox;
     juce::ToggleButton seventh {"7ths"};
     juce::TextButton generate {"New chords"}, editB {"Edit"}, back {"|<"}, exportB {"Export"};

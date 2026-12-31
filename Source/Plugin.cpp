@@ -35,7 +35,8 @@ static int parseChord(juce::String t) {
 class Processor : public juce::AudioProcessor {
 public:
     std::atomic<int> key {0}, minor {0}, mood {0}, sevenths {0}, pattern {0}, len[3], custom[24], beats[24], degree[24], type[24], inv[24], cur {0}, song {0}, drums {1}, bassSound {5}, melSound {0};
-    std::atomic<double> barLen {4.0}, lastBpm {120.0};
+    std::atomic<double> barLen {4.0}, lastBpm {120.0}, userBpm {0.0};   // userBpm 0 = not typed yet
+    std::atomic<bool> click {false}, hostSync {false};
     std::atomic<int> nowBar {-1};
     std::atomic<bool> rewind {false};
     std::atomic<int> hat {1};
@@ -288,12 +289,13 @@ public:
         const bool l = locked[a]; locked[a] = locked[b].load(); locked[b] = l;
     }
 
-    juce::File writeMidi(int part) const {
+    juce::File writeMidi(int part, int pat = -1, int hatPat = -1) const {
         juce::MidiMessageSequence seq;
+        seq.addEvent(juce::MidiMessage::tempoMetaEvent(juce::roundToInt(60000000.0 / lastBpm)), 0);
         int q[64];
         double at = 0;
         for (int i = 0, n = sequence(q); i < n; at += chordLen(q[i]), ++i) {
-            const auto b = bar(q[i], part, at);
+            const auto b = bar(q[i], part, at, pat, hatPat);
             for (int j = 0; j < b.size; ++j) {
                 seq.addEvent(juce::MidiMessage::noteOn(part == 3 ? 10 : part + 1, b.e[j].num, 0.8f), (at + b.e[j].start) * 960);
                 seq.addEvent(juce::MidiMessage::noteOff(part == 3 ? 10 : part + 1, b.e[j].num), (at + b.e[j].end) * 960);
@@ -330,6 +332,9 @@ public:
                 if (auto sig = p->getTimeSignature()) barLen = sig->numerator * 4.0 / sig->denominator;
                 if (auto q = p->getPpqPosition()) { ppq = *q; host = p->getIsPlaying(); }
             }
+        // The DAW's tempo wins while it plays; otherwise use the typed BPM
+        if (! host && userBpm > 0) bpm = userBpm;
+        hostSync = host;
         lastBpm = bpm;
         // Follow the DAW while it plays; otherwise the Play button previews
         const bool run = host || playing;
@@ -395,6 +400,14 @@ public:
             reverb.processMono(&send, 1);
             x += send;
             for (int ch = 0; ch < buffer.getNumChannels(); ++ch) buffer.setSample(ch, i, std::tanh(x * 0.1f));
+            if (run && click) {   // metronome: a short beep on each beat, higher on beat one
+                const double since = (q - std::floor(q)) * 60.0 / bpm;
+                if (since < 0.03) {
+                    const double f = std::fmod(std::floor(q), barLen.load()) < 0.5 ? 1760.0 : 1175.0;
+                    const float tick = (float) (0.3 * std::sin(juce::MathConstants<double>::twoPi * f * since) * std::exp(-150 * since));
+                    for (int ch = 0; ch < buffer.getNumChannels(); ++ch) buffer.addSample(ch, i, tick);
+                }
+            }
         }
         nowBar = playingSlot;
         if (! host && playing) pos += buffer.getNumSamples() * inc;
@@ -439,6 +452,7 @@ public:
             for (auto& h : hits[i]) o.writeInt((int) h.load());
         }
         for (auto& v : piece) o.writeInt(v);
+        o.writeDouble(userBpm);
     }
     void setStateInformation(const void* data, int size) override {
         juce::MemoryInputStream in(data, (size_t) size, false);
@@ -463,6 +477,9 @@ public:
         }
         if (in.isExhausted()) return;
         for (int i = 0; i < 3; ++i) in.readInt();   // kit choice from v8/v9, no longer used
+        if (in.isExhausted()) return;
+        userBpm = in.readDouble();
+        if (userBpm > 0) lastBpm = userBpm.load();
     }
 
     // Offline render of the built-in sounds, using a copy of the current state
@@ -471,7 +488,7 @@ public:
         juce::MemoryBlock m;
         getStateInformation(m);
         r.setStateInformation(m.getData(), (int) m.getSize());
-        r.barLen = barLen.load(); r.lastBpm = lastBpm.load(); r.playing = true;
+        r.barLen = barLen.load(); r.lastBpm = lastBpm.load(); r.userBpm = lastBpm.load(); r.playing = true;
         r.prepareToPlay(44100, 512);
         std::unique_ptr<juce::OutputStream> out = file.createOutputStream();
         if (out == nullptr) return;
@@ -842,9 +859,18 @@ struct Strip : juce::Component {
                                juce::jmax(1.5f, (float) (b.e[k].end - b.e[k].start) * unit * 0.8f), 2.0f);
         }
     }
-    void mouseDown(const juce::MouseEvent& e) override {
-        const int n = e.x * names.size() / juce::jmax(1, getWidth());
-        if (pick && n >= 0 && n < names.size()) pick(n + first());
+    // Tap picks a pattern. Drag drops it into the DAW as MIDI.
+    int cellAt(int x) const { return x * names.size() / juce::jmax(1, getWidth()); }
+    void mouseUp(const juce::MouseEvent& e) override {
+        const int n = cellAt(e.getMouseDownX());
+        if (! e.mouseWasDraggedSinceMouseDown() && pick && n >= 0 && n < names.size()) pick(n + first());
+    }
+    void mouseDrag(const juce::MouseEvent& e) override {
+        const int n = cellAt(e.getMouseDownX());
+        auto* drag = juce::DragAndDropContainer::findParentDragContainerFor(this);
+        if (! e.mouseWasDraggedSinceMouseDown() || n < 0 || n >= names.size() || drag == nullptr || drag->isDragAndDropActive()) return;
+        const auto file = hats ? p.writeMidi(3, -1, n + first()) : p.writeMidi(part, n + first());
+        juce::DragAndDropContainer::performExternalDragDropOfFiles({ file.getFullPathName() }, false, this);
     }
 };
 
@@ -1104,8 +1130,18 @@ public:
             refresh();
         };
         for (int v = 60; v <= 200; v += 5) bpmBox.addItem(juce::String(v) + " BPM", v);
-        bpmBox.setSelectedId(juce::jlimit(60, 200, 5 * juce::roundToInt(p.lastBpm.load() / 5)), juce::dontSendNotification);
-        bpmBox.onChange = [this] { p.lastBpm = bpmBox.getSelectedId(); };
+        bpmBox.setEditableText(true);   // pick from the list or type any tempo
+        showBpm();
+        bpmBox.onChange = [this] {
+            const int v = bpmBox.getText().getIntValue();
+            if (v > 0) p.userBpm = p.lastBpm = (double) juce::jlimit(40, 300, v);
+            showBpm();
+        };
+        addAndMakeVisible(clickB);
+        clickB.setClickingTogglesState(true);
+        clickB.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff0f766e));
+        clickB.setToggleState(p.click, juce::dontSendNotification);
+        clickB.onClick = [this] { p.click = clickB.getToggleState(); };
         startTimerHz(30);
         listFavorites();
         sync();
@@ -1128,7 +1164,7 @@ public:
                 &entry, &lyricBox, &orderBox, &piano, &guitar, &degBox, &typeBox, &invBox, &lock, &seventh, &scaleBox, &moodBox, &newMel, &save, &prompt, &aiB, &keyEntry,
                 &patBox, &bassBox, &melBox, &drumBox, &hatBox, &view, &rollB, &gridB, &notes.close, &vols[0], &vols[1], &vols[2], &vols[3]})
             c->setVisible(false);
-        show(keyBox, {146, 12, 70, 32}); show(bpmBox, {220, 12, 100, 32}); show(undoB, {324, 12, 60, 32}); show(exportB, {388, 12, 100, 32});
+        show(keyBox, {146, 12, 70, 32}); show(bpmBox, {220, 12, 100, 32}); show(clickB, {324, 12, 52, 32}); show(undoB, {380, 12, 48, 32}); show(exportB, {432, 12, 56, 32});
         for (int i = 0; i < 3; ++i) show(tabs[i], {8 + i * 160, 56, 156, 36});
         const int h = p.len[p.cur] > 4 ? 100 : 204;
         for (int i = 0; i < 8; ++i) {
@@ -1180,7 +1216,13 @@ public:
         const int n = b.getNumItems();
         b.setSelectedId((b.getSelectedId() - 1 + by + n) % n + 1);
     }
+    void showBpm() {
+        shownBpm = juce::roundToInt(p.lastBpm.load());
+        bpmBox.setText(juce::String(shownBpm) + " BPM", juce::dontSendNotification);
+    }
     void timerCallback() override {
+        bpmBox.setEnabled(! p.hostSync);
+        if (juce::roundToInt(p.lastBpm.load()) != shownBpm) showBpm();
         for (int i = 0; i < 8; ++i) {
             auto& c = pads[i];
             const bool now = p.nowBar == p.cur * 8 + i;
@@ -1267,6 +1309,8 @@ private:
     int slot() const { return p.cur * 8 + sel; }
     juce::TextButton rollB {"Piano roll"}, gridB {"Drum grid"};
     juce::ComboBox rootBox, qualBox, bpmBox;
+    juce::TextButton clickB {"Click"};
+    int shownBpm = 0;
     Strip strip {static_cast<Processor&> (processor)}, hats {static_cast<Processor&> (processor)};
     NoteGrid notes {static_cast<Processor&> (processor)};
     void openGrid(bool d) {

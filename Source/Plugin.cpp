@@ -2,8 +2,8 @@
 #include "BinaryData.h"
 
 struct Chord { int n[8] {}; int size = 0, root = 0; };
-struct Note { int num; double start, end; };
-struct Bar { Note e[128]; int size = 0; void add(int n, double a, double b) { if (size < 128) e[size++] = {n, a, b}; } };
+struct Note { int num; double start, end; float vel; };
+struct Bar { Note e[128]; int size = 0; void add(int n, double a, double b, float v = 0.8f) { if (size < 128) e[size++] = {n, a, b, v}; } };
 static const char* noteNames[] = {"C","C#","D","Eb","E","F","F#","G","Ab","A","Bb","B"};
 
 struct Quality { const char* name; int size, iv[6]; };
@@ -39,7 +39,7 @@ class Processor : public juce::AudioProcessor {
 public:
     std::atomic<int> key {0}, minor {0}, mood {0}, sevenths {0}, pattern {0}, len[3], custom[24], beats[24], degree[24], type[24], inv[24], cur {0}, song {0}, drums {1}, bassSound {5}, melSound {0};
     std::atomic<double> barLen {4.0}, lastBpm {120.0}, userBpm {0.0};   // userBpm 0 = not typed yet
-    std::atomic<bool> click {false}, hostSync {false};
+    std::atomic<bool> click {false}, hostSync {false}, drumsOnly {false};
     std::atomic<int> nowBar {-1};
     std::atomic<bool> rewind {false};
     std::atomic<int> hat {1};
@@ -64,10 +64,10 @@ public:
                 sampleRates[i] = r->sampleRate;
             }
     }
-    static int pieceOf(int note) { return note == 36 ? 0 : note == 38 ? 1 : 2; }
+    static int pieceOf(int note) { return note == 36 ? 0 : note == 38 || note == 37 ? 1 : note == 42 ? 2 : -1; }   // -1 = synth only
     float hit(int note, double age, bool& done) {
-        const int s = piece[pieceOf(note)].load() - 1;
-        if (s < 0) { done = age > 0.6; return drum(note, age); }
+        const int kit = pieceOf(note), s = kit < 0 ? -1 : piece[kit].load() - 1;
+        if (s < 0) { done = age > (note == 49 ? 1.5 : 0.6); return drum(note, age); }
         const int k = (int) (age * sampleRates[s]);
         done = k >= samples[s].getNumSamples();
         if (done) return 0.0f;
@@ -204,14 +204,31 @@ public:
             // hats: eighths, quarters, offbeat, sixteenths, shuffle, rolls
             static const char* hats[6] = {"x.x.x.x.x.x.x.x.", "x...x...x...x...", "..x...x...x...x.",
                 "xxxxxxxxxxxxxxxx", "x..xx..xx..xx..x", "x.x.x.x.x.xxx.xx"};
+            // GhostKit pads: 36 kick, 37 rim, 38 snare, 42 closed hat, 46 open hat,
+            // 49 crash, 51 ride, toms 50 47 45 41
+            auto is = [drumSet](std::initializer_list<int> l) { for (int x : l) if (x == drumSet) return true; return false; };
+            const bool openOff = is({5, 7, 11, 25}), rim = is({2, 8, 14, 16, 21, 28}), ride = is({17, 19}), ghost = is({3, 9, 11, 13, 18});
+            const bool lastBar = i % 8 == this->len[i / 8] - 1;
             if (drumSet > 0)
                 for (int k = 0; k * 0.25 < len; ++k) {
                     const int st = (k + (int) (offset * 4)) % 16;
                     const double t = k * 0.25;
-                    if (mains[drumSet - 1][0][st] == 'x') b.add(36, t, t + 0.22);
-                    if (mains[drumSet - 1][1][st] == 'x') b.add(38, t, t + 0.22);
+                    if (lastBar && len >= 2 && busy >= 0.5f && t >= len - 1) {   // tom fill into the next section
+                        const int toms[] = {50, 47, 45, 41};
+                        const int n = juce::jlimit(0, 3, (int) ((t - (len - 1)) * 4));
+                        b.add(toms[n], t, t + 0.22, 0.65f + 0.1f * (float) n);
+                        if (n == 0) b.add(36, t, t + 0.22, 0.85f);
+                        continue;
+                    }
+                    if (i % 8 == 0 && k == 0) b.add(49, t, t + 0.22, 0.85f);
+                    if (mains[drumSet - 1][0][st] == 'x') b.add(36, t, t + 0.22, st == 0 ? 1.0f : 0.82f);
+                    if (mains[drumSet - 1][1][st] == 'x') b.add(rim ? 37 : 38, t, t + 0.22, 0.9f);
+                    else if (ghost && (st == 7 || st == 15)) b.add(38, t, t + 0.2, 0.25f);
                     const bool h = hats[hatSet - 1][st] == 'x';
-                    if (busy < 0.25f ? (h && st % 4 == 0) : (h || (busy > 0.75f && st % 2 == 1))) b.add(42, t, t + 0.2);
+                    if (busy < 0.25f ? (h && st % 4 == 0) : (h || (busy > 0.75f && st % 2 == 1))) {
+                        const int cym = openOff && st % 4 == 2 ? 46 : ride ? 51 : 42;
+                        b.add(cym, t, t + 0.2, st % 4 == 0 ? 0.72f : st % 2 == 0 ? 0.55f : 0.38f);
+                    }
                 }
         } else if (part == 0) {
             // 0 held, 1 strum, 2 arpeggio, 3 eighths, 4 quarters, 5 broken, 6 expressive
@@ -308,7 +325,7 @@ public:
         for (int i = 0, n = sequence(q); i < n; at += chordLen(q[i]), ++i) {
             const auto b = bar(q[i], part, at, pat, hatPat);
             for (int j = 0; j < b.size; ++j) {
-                seq.addEvent(juce::MidiMessage::noteOn(part == 3 ? 10 : part + 1, b.e[j].num, 0.8f), (at + b.e[j].start) * 960);
+                seq.addEvent(juce::MidiMessage::noteOn(part == 3 ? 10 : part + 1, b.e[j].num, b.e[j].vel), (at + b.e[j].start) * 960);
                 seq.addEvent(juce::MidiMessage::noteOff(part == 3 ? 10 : part + 1, b.e[j].num), (at + b.e[j].end) * 960);
             }
         }
@@ -378,20 +395,22 @@ public:
                 const int channel = part == 3 ? 10 : part + 1;
                 float px = 0;
                 bool want[128] {};
+                float vel[128] {};
                 if (run)
                     for (int j = 0; j < b[part].size; ++j)
-                        if (t >= b[part].e[j].start && t < b[part].e[j].end) want[b[part].e[j].num] = true;
+                        if (t >= b[part].e[j].start && t < b[part].e[j].end) { want[b[part].e[j].num] = true; vel[b[part].e[j].num] = b[part].e[j].vel; }
                 for (int n = 0; n < 128; ++n) {
                     auto& v = voice[part][n];
                     if (want[n] != v.on) {
                         v.on = want[n];
-                        if (v.on) { v.age = 0; if (part == 3) v.ring = true; }
-                        midi.addEvent(v.on ? juce::MidiMessage::noteOn(channel, n, 0.8f) : juce::MidiMessage::noteOff(channel, n), i);
+                        if (v.on) { v.age = 0; if (part == 3) { v.ring = true; v.vel = vel[n]; } }
+                        if (part == 3 || ! drumsOnly)
+                            midi.addEvent(v.on ? juce::MidiMessage::noteOn(channel, n, part == 3 ? v.vel : 0.8f) : juce::MidiMessage::noteOff(channel, n), i);
                     }
                     if (part == 3) {   // drums are one-shots: let each hit ring out
                         if (! v.ring) continue;
                         bool done = false;
-                        px += vol[part] * hit(n, v.age, done);
+                        px += vol[part] * (v.vel / 0.8f) * hit(n, v.age, done);
                         v.ring = ! done;
                         v.age += 1.0 / sr;
                         continue;
@@ -443,6 +462,13 @@ public:
         const double hiss = noise.nextDouble() * 2 - 1;
         if (note == 36) return (float) (2.0 * std::sin(tau * (45 * a + 3.3 * (1 - std::exp(-30 * a)))) * std::exp(-8 * a));
         if (note == 38) return (float) (hiss * std::exp(-18 * a) + 0.5 * std::sin(tau * 180 * a) * std::exp(-20 * a));
+        if (note == 41 || note == 45 || note == 47 || note == 50) {
+            const double f = note == 41 ? 80 : note == 45 ? 110 : note == 47 ? 145 : 190;
+            return (float) (1.4 * std::sin(tau * (f * a + 2.0 * (1 - std::exp(-20 * a)))) * std::exp(-9 * a));
+        }
+        if (note == 46) return (float) (0.4 * hiss * std::exp(-12 * a));
+        if (note == 49) return (float) (0.45 * hiss * std::exp(-3.5 * a));
+        if (note == 51) return (float) (0.12 * hiss * std::exp(-9 * a) + 0.25 * std::sin(tau * 3150 * a) * std::exp(-7 * a));
         return (float) (0.5 * hiss * std::exp(-60 * a));
     }
 
@@ -464,6 +490,7 @@ public:
         }
         for (auto& v : piece) o.writeInt(v);
         o.writeDouble(userBpm);
+        o.writeBool(drumsOnly);
     }
     void setStateInformation(const void* data, int size) override {
         juce::MemoryInputStream in(data, (size_t) size, false);
@@ -491,6 +518,8 @@ public:
         if (in.isExhausted()) return;
         userBpm = in.readDouble();
         if (userBpm > 0) lastBpm = userBpm.load();
+        if (in.isExhausted()) return;
+        drumsOnly = in.readBool();
     }
 
     // Offline render of the built-in sounds, using a copy of the current state
@@ -557,7 +586,7 @@ public:
     void changeProgramName(int, const juce::String&) override {}
 private:
     double sr = 44100, pos = 0;
-    struct Voice { double phase = 0, age = 0; float env = 0; bool on = false, ring = false; } voice[4][128];
+    struct Voice { double phase = 0, age = 0; float env = 0; bool on = false, ring = false; float vel = 0.8f; } voice[4][128];
     juce::Random noise;
     juce::Reverb reverb;
     float low[4] {};
@@ -868,7 +897,7 @@ struct Strip : juce::Component {
             const float unit = cell.getWidth() / (float) p.chordLen(slot);
             g.setColour(teal);
             for (int k = 0; k < b.size; ++k)
-                if (! hats || b.e[k].num == 42)
+                if (! hats || b.e[k].num == 42 || b.e[k].num == 46 || b.e[k].num == 51)
                     g.fillRect(cell.getX() + (float) b.e[k].start * unit, cell.getBottom() - 3 - (cell.getHeight() - 3) * (b.e[k].num - lo) / (float) juce::jmax(1, hi - lo),
                                juce::jmax(1.5f, (float) (b.e[k].end - b.e[k].start) * unit * 0.8f), 2.0f);
         }
@@ -1207,6 +1236,9 @@ public:
             p.inv[slot()] = 0;
             refresh();
         };
+        addChildComponent(ghostB);
+        ghostB.setButtonText("MIDI out: drums only (GhostKit)");
+        ghostB.onClick = [this] { p.drumsOnly = ghostB.getToggleState(); };
         addChildComponent(tempo);
         tempo.addAndMakeVisible(keyBox);
         tempo.addAndMakeVisible(scaleBox);
@@ -1256,6 +1288,9 @@ public:
         juce::Rectangle<int> area(508, 16, 516, 690);
         auto head = area.removeFromTop(36);
         show(muteB, head.removeFromRight(130));
+        ghostB.setVisible(panel == 3);
+        ghostB.setToggleState(p.drumsOnly, juce::dontSendNotification);
+        if (panel == 3) ghostB.setBounds(head.reduced(4, 0));
         if (panel < 3) {
             show(prevB, head.removeFromLeft(40)); show(nextB, head.removeFromRight(40));
             show(*sounds[panel], head.reduced(4, 0));
@@ -1379,6 +1414,7 @@ private:
     juce::TextButton rollB {"Piano roll"}, gridB {"Drum grid"};
     juce::ComboBox rootBox, qualBox;
     juce::TextButton tempoB;
+    juce::ToggleButton ghostB;
     TempoPanel tempo {p};
     Strip strip {static_cast<Processor&> (processor)}, hats {static_cast<Processor&> (processor)};
     NoteGrid notes {static_cast<Processor&> (processor)};

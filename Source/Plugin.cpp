@@ -79,6 +79,18 @@ public:
     std::atomic<int> mel[24][16] {}, melOn[24] {}, drumOn[24] {};
     std::atomic<juce::uint32> hits[24][3] {};
     void clearEdits(int i) { melOn[i] = 0; drumOn[i] = 0; }
+    // Change key and move typed chords and hand-edited melodies along with it
+    void setKey(int k) {
+        const int up = (k - key.load() + 12) % 12, shift = up > 6 ? up - 12 : up;
+        key = k;
+        for (int i = 0; i < 24; ++i) {
+            if (const int u = custom[i]; u >= 0) {
+                const int bass = u / 384, root = (u % 384) / 32;
+                custom[i] = (bass > 0 ? (bass - 1 + up) % 12 + 1 : 0) * 384 + (root + up) % 12 * 32 + u % 32;
+            }
+            for (auto& m : mel[i]) if (const int n = m; n > 0) m = juce::jlimit(1, 127, n + shift);
+        }
+    }
     std::atomic<int> order[8] {{0}, {1}, {0}, {1}, {2}, {1}, {0}, {0}}, orderLen {6};
     std::atomic<bool> locked[24], playing {false};
 
@@ -879,6 +891,70 @@ struct Strip : juce::Component {
     }
 };
 
+// Tempo pop-up: tap, - and +, slider and metronome. Every part follows this tempo.
+struct TempoPanel : juce::Component {
+    Processor& p;
+    juce::TextButton tap {"Tap tempo"}, minus {"-"}, plus {"+"}, metro {"Metronome"}, done {"Done"};
+    juce::Label value;
+    juce::Slider slider;
+    juce::uint32 taps[5] {};
+    int count = 0;
+    TempoPanel(Processor& pr) : p(pr) {
+        for (juce::Component* c : std::initializer_list<juce::Component*>{&tap, &minus, &plus, &metro, &done, &value, &slider}) addAndMakeVisible(c);
+        value.setJustificationType(juce::Justification::centred);
+        value.setFont(juce::Font(48.0f));
+        value.setEditable(true);   // click the number to type one
+        value.onTextChange = [this] { set(value.getText().getIntValue()); };
+        slider.setSliderStyle(juce::Slider::LinearHorizontal);
+        slider.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
+        slider.setRange(40, 300, 1);
+        slider.onValueChange = [this] { set((int) slider.getValue()); };
+        minus.onClick = [this] { set(bpm() - 1); };
+        plus.onClick = [this] { set(bpm() + 1); };
+        tap.onClick = [this] { tapped(); };
+        metro.setClickingTogglesState(true);
+        metro.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff0f766e));
+        metro.onClick = [this] { p.click = metro.getToggleState(); };
+        done.onClick = [this] { setVisible(false); };
+    }
+    int bpm() const { return juce::roundToInt(p.lastBpm.load()); }
+    void set(int v) {
+        if (v > 0 && ! p.hostSync) p.userBpm = p.lastBpm = (double) juce::jlimit(40, 300, v);
+        refresh();
+    }
+    void tapped() {   // average of the last few taps
+        const auto now = juce::Time::getMillisecondCounter();
+        if (count > 0 && now - taps[(count - 1) % 5] > 2000) count = 0;
+        taps[count % 5] = now;
+        ++count;
+        const int n = juce::jmin(count, 5);
+        if (n > 1) set(juce::roundToInt(60000.0 * (n - 1) / juce::jmax(1.0, (double) (now - taps[(count - n) % 5]))));
+    }
+    void refresh() {
+        if (! value.isBeingEdited()) value.setText(juce::String(bpm()) + " BPM", juce::dontSendNotification);
+        slider.setValue(bpm(), juce::dontSendNotification);
+        metro.setToggleState(p.click, juce::dontSendNotification);
+        for (juce::Component* c : std::initializer_list<juce::Component*>{&tap, &minus, &plus, &slider, &value}) c->setEnabled(! p.hostSync);
+    }
+    void paint(juce::Graphics& g) override {
+        g.setColour(juce::Colour(0xff242c34));
+        g.fillRoundedRectangle(getLocalBounds().toFloat(), 14.0f);
+    }
+    void resized() override {
+        auto r = getLocalBounds().reduced(16);
+        tap.setBounds(r.removeFromTop(36));
+        r.removeFromTop(8);
+        auto row = r.removeFromTop(72);
+        minus.setBounds(row.removeFromLeft(64));
+        plus.setBounds(row.removeFromRight(64));
+        value.setBounds(row);
+        slider.setBounds(r.removeFromTop(40));
+        metro.setBounds(r.removeFromTop(40).reduced(60, 0));
+        r.removeFromTop(48);   // room for the key and scale boxes
+        done.setBounds(r.removeFromTop(32).reduced(120, 0));
+    }
+};
+
 class Editor : public juce::AudioProcessorEditor, public juce::DragAndDropContainer, private juce::Timer {
 public:
     Editor(Processor& proc) : AudioProcessorEditor(proc), p(proc) {
@@ -889,7 +965,7 @@ public:
         keyBox.setSelectedId(p.key + 1);
         scaleBox.setSelectedId(p.minor + 1);
         moodBox.setSelectedId(p.mood + 1);
-                keyBox.onChange = [this] { p.key = keyBox.getSelectedId() - 1; refresh(); };
+                keyBox.onChange = [this] { p.checkpoint(); p.setKey(keyBox.getSelectedId() - 1); refresh(); };
         scaleBox.onChange = [this] { p.minor = scaleBox.getSelectedId() - 1; refresh(); };
         moodBox.onChange = [this] { p.mood = moodBox.getSelectedId() - 1; refresh(); };
         lenBox.onChange = [this] { p.checkpoint(); p.beats[slot()] = lenBox.getSelectedId() - 1; refresh(); };
@@ -1122,7 +1198,7 @@ public:
             if (panel == 3) for (auto& d : p.drumOn) d = 0;
             refresh();
         };
-        for (auto* b : {&rootBox, &qualBox, &bpmBox}) addAndMakeVisible(b);
+        for (auto* b : {&rootBox, &qualBox}) addAndMakeVisible(b);
         for (auto* n : noteNames) rootBox.addItem(n, rootBox.getNumItems() + 1);
         for (auto& q : qualities) qualBox.addItem(*q.name ? q.name : "maj", qualBox.getNumItems() + 1);
         for (auto* b : {&rootBox, &qualBox}) b->onChange = [this] {
@@ -1131,19 +1207,11 @@ public:
             p.inv[slot()] = 0;
             refresh();
         };
-        for (int v = 60; v <= 200; v += 5) bpmBox.addItem(juce::String(v) + " BPM", v);
-        bpmBox.setEditableText(true);   // pick from the list or type any tempo
-        showBpm();
-        bpmBox.onChange = [this] {
-            const int v = bpmBox.getText().getIntValue();
-            if (v > 0) p.userBpm = p.lastBpm = (double) juce::jlimit(40, 300, v);
-            showBpm();
-        };
-        addAndMakeVisible(clickB);
-        clickB.setClickingTogglesState(true);
-        clickB.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff0f766e));
-        clickB.setToggleState(p.click, juce::dontSendNotification);
-        clickB.onClick = [this] { p.click = clickB.getToggleState(); };
+        addChildComponent(tempo);
+        tempo.addAndMakeVisible(keyBox);
+        tempo.addAndMakeVisible(scaleBox);
+        tempoB.onClick = [this] { tempo.setVisible(! tempo.isVisible()); tempo.refresh(); tempo.toFront(false); };
+        addAndMakeVisible(tempoB);
         startTimerHz(30);
         listFavorites();
         sync();
@@ -1163,10 +1231,11 @@ public:
     void resized() override {
         auto show = [](juce::Component& c, juce::Rectangle<int> to) { c.setVisible(true); c.setBounds(to); };
         for (juce::Component* c : std::initializer_list<juce::Component*>{&editB, &songB, &tempBox, &favBox, &left, &right, &copyB, &pasteB, &dupB, &splitB, &mergeB,
-                &entry, &lyricBox, &orderBox, &piano, &guitar, &degBox, &typeBox, &invBox, &lock, &seventh, &scaleBox, &moodBox, &newMel, &save, &prompt, &aiB, &keyEntry,
+                &entry, &lyricBox, &orderBox, &piano, &guitar, &degBox, &typeBox, &invBox, &lock, &seventh, &moodBox, &newMel, &save, &prompt, &aiB, &keyEntry,
                 &patBox, &bassBox, &melBox, &drumBox, &hatBox, &view, &rollB, &gridB, &notes.close, &vols[0], &vols[1], &vols[2], &vols[3]})
             c->setVisible(false);
-        show(keyBox, {146, 12, 70, 32}); show(bpmBox, {220, 12, 100, 32}); show(clickB, {324, 12, 52, 32}); show(undoB, {380, 12, 48, 32}); show(exportB, {432, 12, 56, 32});
+        show(tempoB, {146, 12, 230, 32}); tempo.setBounds(68, 56, 360, 320);
+        show(keyBox, {16, 272, 160, 32}); show(scaleBox, {184, 272, 160, 32}); show(undoB, {380, 12, 48, 32}); show(exportB, {432, 12, 56, 32});
         for (int i = 0; i < 3; ++i) show(tabs[i], {8 + i * 160, 56, 156, 36});
         const int h = p.len[p.cur] > 4 ? 100 : 204;
         for (int i = 0; i < 8; ++i) {
@@ -1219,13 +1288,9 @@ public:
         const int n = b.getNumItems();
         b.setSelectedId((b.getSelectedId() - 1 + by + n) % n + 1);
     }
-    void showBpm() {
-        shownBpm = juce::roundToInt(p.lastBpm.load());
-        bpmBox.setText(juce::String(shownBpm) + " BPM", juce::dontSendNotification);
-    }
     void timerCallback() override {
-        bpmBox.setEnabled(! p.hostSync);
-        if (juce::roundToInt(p.lastBpm.load()) != shownBpm) showBpm();
+        tempoB.setButtonText(juce::String(juce::roundToInt(p.lastBpm.load())) + " BPM  |  " + noteNames[p.key] + (p.minor ? " minor" : " major"));
+        if (tempo.isVisible()) tempo.refresh();
         for (int i = 0; i < 8; ++i) {
             auto& c = pads[i];
             const bool now = p.nowBar == p.cur * 8 + i;
@@ -1311,9 +1376,9 @@ private:
     }
     int slot() const { return p.cur * 8 + sel; }
     juce::TextButton rollB {"Piano roll"}, gridB {"Drum grid"};
-    juce::ComboBox rootBox, qualBox, bpmBox;
-    juce::TextButton clickB {"Click"};
-    int shownBpm = 0;
+    juce::ComboBox rootBox, qualBox;
+    juce::TextButton tempoB;
+    TempoPanel tempo {p};
     Strip strip {static_cast<Processor&> (processor)}, hats {static_cast<Processor&> (processor)};
     NoteGrid notes {static_cast<Processor&> (processor)};
     void openGrid(bool d) {
